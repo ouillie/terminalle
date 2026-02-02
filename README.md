@@ -104,7 +104,7 @@ Terminalle can manage keyboard shortcuts for you:
 ```bash
 # This example enables 2 keyboard shortcuts to toggle the window,
 # and 1 keyboard shortcut to shut down the server.
-terminalle key --toggle '<Super>Return' --toggle '<Alt>Return' --quit <Super>Backspace'
+terminalle key --toggle '<Super>Return' --toggle '<Alt>Return' --quit '<Super>Backspace'
 ```
 
 For any other kind of dekstop environment,
@@ -112,12 +112,10 @@ you'll have to set up your own shortcuts to invoke these [D-Bus] methods:
 
 ```bash
 # Toggle window visibility.
-dbus-send --session --type=method_call --dest=party.will.Terminalle \
-    /party/will/Terminalle party.will.Terminalle.Toggle
+dbus-send --session --type=method_call --dest=party.will.Terminalle /party/will/Terminalle party.will.Terminalle.Toggle
 
 # Close the window and kill the server.
-dbus-send --session --type=method_call --dest=party.will.Terminalle \
-    /party/will/Terminalle party.will.Terminalle.Quit
+dbus-send --session --type=method_call --dest=party.will.Terminalle /party/will/Terminalle party.will.Terminalle.Quit
 ```
 
 [D-Bus]: https://www.freedesktop.org/wiki/Software/dbus
