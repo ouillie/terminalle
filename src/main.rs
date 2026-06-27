@@ -1,5 +1,6 @@
 #![allow(clippy::macro_metavars_in_unsafe)]
 
+mod auto;
 mod dbus;
 mod gui;
 mod pty;
@@ -41,6 +42,7 @@ use dbus::Command;
 use gui::Gui;
 use pty::Pty;
 use settings::Settings;
+use auto::{auto, no_auto};
 
 /// Title for the application window.
 const TITLE: &str = "Terminalle";
@@ -56,6 +58,45 @@ struct Args {
     /// Show the window immediately on startup.
     #[arg(short, long)]
     show: bool,
+
+    #[command(subcommand)]
+    command: Option<Subcommand>,
+}
+
+/// Setup subcommands for auto-(re)start integration.
+#[derive(clap::Subcommand)]
+enum Subcommand {
+    /// Configure auto-start and/or auto-restart.
+    ///
+    /// Installs a file to auto-start Terminalle (hidden) on login,
+    /// and a D-Bus service file to auto-restart it when toggled while not already running.
+    Auto {
+        /// Apply to all users on the system rather than the current user.
+        #[arg(long)]
+        system: bool,
+
+        /// Modify files even if existing contents are unexpected.
+        #[arg(short, long)]
+        force: bool,
+
+        /// Do *not* install the autostart file.
+        #[arg(long)]
+        no_start_on_login: bool,
+
+        /// Do *not* install the D-Bus service file.
+        #[arg(long)]
+        no_restart_if_closed: bool,
+    },
+    /// Remove the files installed by `auto`.
+    NoAuto {
+        /// Apply to all users on the system rather than the current user.
+        #[arg(long)]
+        system: bool,
+
+        /// Delete files even if their contents are unexpected.
+        #[arg(short, long)]
+        force: bool,
+    },
 }
 
 pub(crate) struct Terminalle {
@@ -157,6 +198,23 @@ impl Terminalle {
 
 fn main() {
     let args = Args::parse();
+    if let Some(command) = args.command {
+        let result = match command {
+            Subcommand::Auto {
+                system,
+                force,
+                no_start_on_login,
+                no_restart_if_closed,
+            } => auto(system, force, !no_start_on_login, !no_restart_if_closed),
+            Subcommand::NoAuto { system, force } => no_auto(system, force),
+        };
+        if let Err(error) = result {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let settings = Settings::load(args.config.as_deref()).expect("failed to load settings");
     let commands = dbus::serve();
     let show = args.show;
