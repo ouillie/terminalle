@@ -1,4 +1,4 @@
-use std::ffi::c_char;
+use std::ffi::{c_char, c_void};
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -10,7 +10,7 @@ use std::thread;
 
 use anyhow::{Context, Result};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui::{Bounds, KeyDownEvent, Keystroke, Modifiers, Pixels, px};
+use gpui::{Bounds, KeyDownEvent, Keystroke, Modifiers, Pixels, Rgba, px};
 use libc::{TIOCSWINSZ, ioctl, winsize};
 
 use super::settings::Settings;
@@ -52,6 +52,36 @@ impl Pty {
             "ghostty_terminal_new"
         );
 
+        // Apply the colors from the settings.
+        // Start from Ghostty's built-in 256-color palette,
+        // then overlay the configured colors so any unset high indices keep sensible defaults.
+        let mut palette = [libghostty::GhosttyColorRgb { r: 0, g: 0, b: 0 }; 256];
+        libghostty_check!(
+            libghostty::ghostty_terminal_get(
+                terminal,
+                libghostty::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT,
+                palette.as_mut_ptr().cast(),
+            ),
+            "ghostty_terminal_get(COLOR_PALETTE_DEFAULT)"
+        );
+        for (slot, color) in palette.iter_mut().zip(&settings.colors) {
+            *slot = ghostty_rgb(*color);
+        }
+        libghostty_check!(
+            libghostty::ghostty_terminal_set(terminal, libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette.as_ptr().cast::<c_void>()),
+            "ghostty_terminal_set(COLOR_PALETTE)"
+        );
+        let background = ghostty_rgb(settings.colors[0]);
+        libghostty_check!(
+            libghostty::ghostty_terminal_set(terminal, libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, (&background as *const libghostty::GhosttyColorRgb).cast()),
+            "ghostty_terminal_set(COLOR_BACKGROUND)"
+        );
+        let foreground = ghostty_rgb(settings.colors[7]);
+        libghostty_check!(
+            libghostty::ghostty_terminal_set(terminal, libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, (&foreground as *const libghostty::GhosttyColorRgb).cast()),
+            "ghostty_terminal_set(COLOR_FOREGROUND)"
+        );
+
         let mut key_encoder: libghostty::GhosttyKeyEncoder = null_mut();
         libghostty_check!(
             libghostty::ghostty_key_encoder_new(null(), &mut key_encoder),
@@ -74,6 +104,15 @@ impl Pty {
         libghostty_check!(
             libghostty::ghostty_mouse_event_new(null(), &mut mouse_event),
             "ghostty_mouse_event_new"
+        );
+
+        libghostty_check!(
+            libghostty::ghostty_terminal_set(
+                terminal,
+                libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_BELL,
+                bell as *const c_void,
+            ),
+            "ghostty_terminal_set(BELL)"
         );
 
         let (master, child) = spawn_shell(settings)?;
@@ -382,8 +421,55 @@ fn read_pty_loop(mut master: File, output: UnboundedSender<Vec<u8>>) {
     }
 }
 
+/// Ring the system bell.
+unsafe extern "C" fn bell(_terminal: libghostty::GhosttyTerminal, _userdata: *mut c_void) {
+    #[cfg(target_os = "linux")]
+    {
+        // Cache the context so repeated bells reuse one connection.
+        use std::sync::OnceLock;
+        static CONTEXT: OnceLock<*mut c_void> = OnceLock::new();
+        let context = *CONTEXT.get_or_init(|| {
+            let mut context: *mut c_void = null_mut();
+            if unsafe { ca_context_create(&mut context) } != 0 {
+                context = null_mut();
+            }
+            context
+        });
+        if !context.is_null() {
+            unsafe {
+                ca_context_play(context, 0, c"event.id".as_ptr(), c"bell".as_ptr(), null::<c_char>());
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        NSBeep();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[link(name = "canberra")]
+unsafe extern "C" {
+    fn ca_context_create(context: *mut *mut c_void) -> i32;
+    fn ca_context_play(context: *mut c_void, id: u32, ...) -> i32;
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {
+    fn NSBeep();
+}
+
 fn saturating_u16(value: u32) -> u16 {
     value.min(u32::from(u16::MAX)) as u16
+}
+
+fn ghostty_rgb(color: Rgba) -> libghostty::GhosttyColorRgb {
+    libghostty::GhosttyColorRgb {
+        r: (color.r * 255.0).round() as u8,
+        g: (color.g * 255.0).round() as u8,
+        b: (color.b * 255.0).round() as u8,
+    }
 }
 
 fn ghostty_mods(modifiers: Modifiers) -> libghostty::GhosttyMods {
