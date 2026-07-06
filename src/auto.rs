@@ -12,7 +12,7 @@ mod platform {
 
     use anyhow::{Context, Result, bail};
 
-    use crate::dbus::SERVICE_NAME;
+    use crate::dbus::INTERFACE_NAME;
 
     /// Configure auto-start and/or auto-restart by installing a launchd agent.
     pub(crate) fn auto(
@@ -35,7 +35,7 @@ mod platform {
                 eprintln!("LaunchAgent already installed: {}", dest.display());
                 return Ok(());
             }
-            if !existing.contains(SERVICE_NAME) && !force {
+            if !existing.contains(INTERFACE_NAME) && !force {
                 eprintln!(
                     "Unexpected file: {}\n(use `--force` to overwrite it)",
                     dest.display(),
@@ -63,7 +63,7 @@ mod platform {
         let Ok(existing) = fs::read_to_string(&dest) else {
             return Ok(());
         };
-        if !existing.contains(SERVICE_NAME) && !force {
+        if !existing.contains(INTERFACE_NAME) && !force {
             eprintln!(
                 "Unexpected file: {}\n(use `--force` to delete it anyway)",
                 dest.display(),
@@ -81,7 +81,7 @@ mod platform {
     fn plist_path() -> Result<PathBuf> {
         Ok(PathBuf::from(home()?)
             .join("Library/LaunchAgents")
-            .join(format!("{SERVICE_NAME}.plist")))
+            .join(format!("{INTERFACE_NAME}.plist")))
     }
 
     /// Render the launchd agent property list.
@@ -100,7 +100,7 @@ mod platform {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>Label</key><string>{SERVICE_NAME}</string>
+    <key>Label</key><string>{INTERFACE_NAME}</string>
     <key>ProgramArguments</key>
     <array>
         <string>{shell}</string>
@@ -137,7 +137,7 @@ mod platform {
     fn bootout() {
         let _ = Command::new("launchctl")
             .arg("bootout")
-            .arg(format!("{}/{SERVICE_NAME}", domain()))
+            .arg(format!("{}/{INTERFACE_NAME}", domain()))
             .status();
     }
 
@@ -162,7 +162,7 @@ mod platform {
 
     use anyhow::{Context, Result};
 
-    use crate::dbus::SERVICE_NAME;
+    use crate::dbus::INTERFACE_NAME;
 
     /// One auto-(re)start file: the content to install and where it may live.
     struct Unit {
@@ -233,7 +233,7 @@ mod platform {
         let service = Unit {
             contents: format!(
                 "[D-BUS Service]\n\
-                 Name={SERVICE_NAME}\n\
+                 Name={INTERFACE_NAME}\n\
                  Exec={exe} --show\n",
             ),
             dests: data_dirs(system)
@@ -241,7 +241,7 @@ mod platform {
                 .map(|dir| {
                     dir.join("dbus-1")
                         .join("services")
-                        .join(format!("{SERVICE_NAME}.service"))
+                        .join(format!("{INTERFACE_NAME}.service"))
                 })
                 .collect(),
         };

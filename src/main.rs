@@ -3,6 +3,7 @@
 mod auto;
 mod dbus;
 mod gui;
+mod key;
 mod pty;
 mod settings;
 mod tmux;
@@ -30,7 +31,7 @@ use std::path::PathBuf;
 
 use clap::Parser;
 use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
     App, AppContext, Application, Bounds, Context, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, ParentElement, Render, Styled, Window, WindowBackgroundAppearance,
@@ -38,11 +39,12 @@ use gpui::{
     transparent_black,
 };
 
-use dbus::Command;
+use dbus::{serve, Command};
 use gui::Gui;
 use pty::Pty;
 use settings::Settings;
 use auto::{auto, no_auto};
+use key::{key, no_key};
 
 /// Title for the application window.
 const TITLE: &str = "Terminalle";
@@ -96,6 +98,42 @@ enum Subcommand {
         /// Delete files even if their contents are unexpected.
         #[arg(short, long)]
         force: bool,
+    },
+    /// Configure keyboard shortcuts.
+    Key {
+        /// Shortcut to toggle window visibility (can be repeated).
+        #[arg(short, long, value_name = "KEYS")]
+        toggle: Vec<String>,
+
+        /// Shortcut to shut down the application (can be repeated).
+        #[arg(short, long, value_name = "KEYS")]
+        quit: Vec<String>,
+
+        /// Assume the desktop environment is GNOME.
+        #[arg(long)]
+        gnome: bool,
+
+        /// Assume the desktop environment is KDE.
+        #[arg(long)]
+        kde: bool,
+
+        /// Assume the desktop environment is macOS.
+        #[arg(long)]
+        macos: bool,
+    },
+    /// Remove keyboard shortcuts.
+    NoKey {
+        /// Assume the desktop environment is GNOME.
+        #[arg(long)]
+        gnome: bool,
+
+        /// Assume the desktop environment is KDE.
+        #[arg(long)]
+        kde: bool,
+
+        /// Assume the desktop environment is macOS.
+        #[arg(long)]
+        macos: bool,
     },
 }
 
@@ -207,6 +245,14 @@ fn main() {
                 no_restart_if_closed,
             } => auto(system, force, !no_start_on_login, !no_restart_if_closed),
             Subcommand::NoAuto { system, force } => no_auto(system, force),
+            Subcommand::Key {
+                toggle,
+                quit,
+                gnome,
+                kde,
+                macos,
+            } => key(toggle, quit, gnome, kde, macos),
+            Subcommand::NoKey { gnome, kde, macos } => no_key(gnome, kde, macos),
         };
         if let Err(error) = result {
             eprintln!("{error:#}");
@@ -216,7 +262,11 @@ fn main() {
     }
 
     let settings = Settings::load(args.config.as_deref()).expect("failed to load settings");
-    let commands = dbus::serve();
+    let (command_tx, command_rx) = unbounded();
+    #[cfg(not(target_os = "macos"))]
+    serve(command_tx);
+    #[cfg(target_os = "macos")]
+    serve(command_tx.clone());
     let show = args.show;
     // TODO: This could be used to support explicit display placement.
     let display_id = None;
@@ -235,7 +285,7 @@ fn main() {
                     is_minimizable: false,
                     display_id,
                     window_background: WindowBackgroundAppearance::Transparent,
-                    app_id: Some(String::from(dbus::SERVICE_NAME)),
+                    app_id: Some(String::from(dbus::INTERFACE_NAME)),
                     window_min_size: None,
                     window_decorations: Some(WindowDecorations::Client),
                     tabbing_identifier: None,
@@ -248,7 +298,12 @@ fn main() {
                 },
             )
             .unwrap();
-        Terminalle::spawn_command_pump(commands, window, cx);
+
+        Terminalle::spawn_command_pump(command_rx, window, cx);
+        // Register global hotkeys saved by `terminalle key --macos`.
+        #[cfg(target_os = "macos")]
+        key::register(command_tx);
+
         if show {
             cx.activate(true);
         }

@@ -11,17 +11,17 @@
 use std::thread;
 
 use anyhow::{Context, Result};
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::channel::mpsc::UnboundedSender;
 use zbus::blocking::connection::Builder;
 
 /// Well-known D-Bus name owned by the service.
-/// Distinct from the original Terminalle's name so both can run side by side.
 /// Must match the interface name in the [`zbus::interface`] attribute below.
-pub(crate) const SERVICE_NAME: &str = "party.will.Terminalle";
+pub(crate) const INTERFACE_NAME: &str = "party.will.Terminalle";
 /// Object path hosting the D-Bus interface.
-const OBJECT_PATH: &str = "/party/will/Terminalle";
+pub(crate) const OBJECT_PATH: &str = "/party/will/Terminalle";
 
 /// A window-control request received over D-Bus.
+#[derive(Clone, Copy)]
 pub(crate) enum Command {
     /// Toggle window visibility.
     Toggle,
@@ -46,21 +46,19 @@ impl Service {
 }
 
 /// Start the D-Bus service on a background thread,
-/// returning the commands it receives over the bus.
+/// forwarding the commands it receives over the bus into `commands`.
 ///
 /// If the service cannot be started
 /// (e.g. another instance already owns the name),
 /// a [`Command::Quit`] is sent so the application shuts down.
-pub(crate) fn serve() -> UnboundedReceiver<Command> {
-    let (commands, receiver) = unbounded();
+pub(crate) fn serve(commands: UnboundedSender<Command>) {
     thread::spawn(move || {
         let quit = commands.clone();
         if let Err(error) = serve_forever(commands) {
-            eprintln!("Error serving D-Bus ({SERVICE_NAME}): {error:#}");
+            eprintln!("Error serving D-Bus ({INTERFACE_NAME}): {error:#}");
             let _ = quit.unbounded_send(Command::Quit);
         }
     });
-    receiver
 }
 
 /// Serve the D-Bus interface until the process exits.
@@ -71,7 +69,7 @@ fn serve_forever(commands: UnboundedSender<Command>) -> Result<()> {
         // rather than stealing it, which the default flags would do.
         .allow_name_replacements(false)
         .replace_existing_names(false)
-        .name(SERVICE_NAME)
+        .name(INTERFACE_NAME)
         .context("Error requesting the service name")?
         .serve_at(OBJECT_PATH, Service { commands })
         .context("Error registering the service object")?
