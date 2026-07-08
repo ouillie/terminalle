@@ -245,12 +245,17 @@ impl Gui {
             )?;
 
             // Selected cells render as inverse video, matching Ghostty's default.
-            let selected = selection
-                .is_some_and(|selection| x >= selection.start_x && x <= selection.end_x);
+            let selected =
+                selection.is_some_and(|selection| x >= selection.start_x && x <= selection.end_x);
             if style.inverse != selected {
                 let inverted = foreground;
                 foreground = background.unwrap_or(colors.background);
                 background = Some(inverted);
+            }
+
+            // Faint text dims toward the background; text stays fully opaque.
+            if style.faint {
+                foreground = blend(foreground, background.unwrap_or(colors.background));
             }
 
             // Default backgrounds are covered by the full-bounds quad in paint().
@@ -266,10 +271,7 @@ impl Gui {
                 self.cell_text(&mut grapheme)?
             };
             let style = SegmentStyle {
-                color: Hsla::from(rgba(
-                    foreground,
-                    if style.faint { background_opacity } else { 1.0 },
-                )),
+                color: Hsla::from(rgba(foreground, 1.0)),
                 bold: style.bold,
                 italic: style.italic,
                 overline: style.overline,
@@ -524,6 +526,18 @@ fn paint_background_run(
         Bounds::new(origin, size(width, metrics.cell_height)),
         color,
     ));
+}
+
+/// Average two colors, used to dim faint text toward the background.
+fn blend(
+    a: libghostty::GhosttyColorRgb,
+    b: libghostty::GhosttyColorRgb,
+) -> libghostty::GhosttyColorRgb {
+    libghostty::GhosttyColorRgb {
+        r: a.r.midpoint(b.r),
+        g: a.g.midpoint(b.g),
+        b: a.b.midpoint(b.b),
+    }
 }
 
 fn rgba(color: libghostty::GhosttyColorRgb, alpha: f32) -> Rgba {
