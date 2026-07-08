@@ -1,4 +1,4 @@
-use std::mem::{MaybeUninit, size_of, zeroed};
+use std::mem::MaybeUninit;
 use std::ptr::{null, null_mut};
 
 use anyhow::{Context, Result, bail};
@@ -9,7 +9,7 @@ use gpui::{
 
 use super::pty::Pty;
 use super::settings::Settings;
-use super::{libghostty, libghostty_check};
+use super::{libghostty, libghostty_check, libghostty_sized};
 
 const DEFAULT_FONT_SIZE: f32 = 13.0;
 const LINE_HEIGHT_MULTIPLIER: f32 = 1.2;
@@ -142,8 +142,7 @@ impl Gui {
             "ghostty_render_state_update"
         );
 
-        let mut colors = unsafe { zeroed::<libghostty::GhosttyRenderStateColors>() };
-        colors.size = size_of::<libghostty::GhosttyRenderStateColors>();
+        let mut colors = libghostty_sized!(libghostty::GhosttyRenderStateColors);
         libghostty_check!(
             libghostty::ghostty_render_state_colors_get(self.render_state, &mut colors),
             "ghostty_render_state_colors_get"
@@ -152,7 +151,13 @@ impl Gui {
         // One quad covers the whole window; cells only paint non-default backgrounds.
         window.paint_quad(fill(bounds, rgba(colors.background, background_opacity)));
 
-        let origin = grid_origin(bounds, &metrics, pty.columns(), pty.rows());
+        let origin = grid_origin(
+            bounds,
+            metrics.cell_width,
+            metrics.cell_height,
+            pty.columns(),
+            pty.rows(),
+        );
         self.paint_rows(origin, &metrics, background_opacity, &colors, window, cx)?;
         self.paint_cursor(origin, &metrics, &colors, window)
     }
@@ -208,6 +213,7 @@ impl Gui {
             ),
             "ghostty_render_state_row_get(CELLS)"
         );
+        let selection = self.row_selection()?;
 
         let row_origin = point(origin.x, origin.y + metrics.cell_height * f32::from(y));
         let mut background_run: Option<(u16, Rgba)> = None;
@@ -218,8 +224,7 @@ impl Gui {
         while unsafe {
             libghostty::ghostty_render_state_row_cells_next(self.render_state_row_cells)
         } {
-            let mut style = unsafe { zeroed::<libghostty::GhosttyStyle>() };
-            style.size = size_of::<libghostty::GhosttyStyle>();
+            let mut style = libghostty_sized!(libghostty::GhosttyStyle);
             libghostty_check!(
                 libghostty::ghostty_render_state_row_cells_get(
                     self.render_state_row_cells,
@@ -239,7 +244,10 @@ impl Gui {
                 libghostty::GhosttyRenderStateRowCellsData_GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
             )?;
 
-            if style.inverse {
+            // Selected cells render as inverse video, matching Ghostty's default.
+            let selected = selection
+                .is_some_and(|selection| x >= selection.start_x && x <= selection.end_x);
+            if style.inverse != selected {
                 let inverted = foreground;
                 foreground = background.unwrap_or(colors.background);
                 background = Some(inverted);
@@ -298,6 +306,25 @@ impl Gui {
         }
 
         Ok(())
+    }
+
+    fn row_selection(&self) -> Result<Option<libghostty::GhosttyRenderStateRowSelection>> {
+        let mut selection = libghostty_sized!(libghostty::GhosttyRenderStateRowSelection);
+        let result = unsafe {
+            libghostty::ghostty_render_state_row_get(
+                self.render_state_row_iterator,
+                libghostty::GhosttyRenderStateRowData_GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION,
+                (&mut selection as *mut libghostty::GhosttyRenderStateRowSelection).cast(),
+            )
+        };
+
+        if result == libghostty::GhosttyResult_GHOSTTY_SUCCESS {
+            Ok(Some(selection))
+        } else if result == libghostty::GhosttyResult_GHOSTTY_NO_VALUE {
+            Ok(None)
+        } else {
+            bail!("ghostty_render_state_row_get(SELECTION) failed: {result}");
+        }
     }
 
     fn paint_segment(
@@ -437,7 +464,7 @@ impl Gui {
         &self,
         data: libghostty::GhosttyRenderStateRowCellsData,
     ) -> Result<Option<libghostty::GhosttyColorRgb>> {
-        let mut color = unsafe { zeroed::<libghostty::GhosttyColorRgb>() };
+        let mut color = libghostty::GhosttyColorRgb { r: 0, g: 0, b: 0 };
         let result = unsafe {
             libghostty::ghostty_render_state_row_cells_get(
                 self.render_state_row_cells,
@@ -530,14 +557,16 @@ fn strikethrough(enabled: bool, color: Hsla) -> Option<StrikethroughStyle> {
     })
 }
 
-fn grid_origin(
+/// Top-left corner of the cell grid, which is centered within the bounds.
+pub(crate) fn grid_origin(
     bounds: Bounds<Pixels>,
-    metrics: &Metrics,
+    cell_width: Pixels,
+    cell_height: Pixels,
     columns: u16,
     rows: u16,
 ) -> Point<Pixels> {
-    let grid_width = metrics.cell_width * f32::from(columns);
-    let grid_height = metrics.cell_height * f32::from(rows);
+    let grid_width = cell_width * f32::from(columns);
+    let grid_height = cell_height * f32::from(rows);
     let x_offset = (f32::from(bounds.size.width - grid_width) / 2.0).max(0.0);
     let y_offset = (f32::from(bounds.size.height - grid_height) / 2.0).max(0.0);
 

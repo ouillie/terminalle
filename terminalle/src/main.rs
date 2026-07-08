@@ -27,16 +27,28 @@ macro_rules! libghostty_check {
     }};
 }
 
+/// Helper macro to zero-initialize one of Ghostty's extensible structs,
+/// setting its `size` field as the ABI requires.
+#[macro_export]
+macro_rules! libghostty_sized {
+    ($type:ty) => {{
+        let mut value = unsafe { std::mem::zeroed::<$type>() };
+        value.size = std::mem::size_of::<$type>();
+        value
+    }};
+}
+
 use std::path::PathBuf;
 
 use clap::Parser;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
-    App, AppContext, Application, Bounds, Context, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Render, Styled, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowHandle, WindowKind, WindowOptions, canvas, div,
-    transparent_black,
+    App, AppContext, Application, Bounds, ClipboardItem, Context, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle, WindowKind,
+    WindowOptions, canvas, div, transparent_black,
 };
 
 use auto::{auto, no_auto};
@@ -142,9 +154,19 @@ pub(crate) struct Terminalle {
     pty: Pty,
     gui: Gui,
     focus: FocusHandle,
+    /// Bounds of the terminal canvas as of the latest paint,
+    /// used to map mouse positions to cells.
+    terminal_bounds: Bounds<Pixels>,
     /// Whether the window was active the last time its activation changed,
     /// used to hide the window when it loses focus.
     was_active: bool,
+}
+
+/// Phases of the mouse selection gesture.
+enum MouseAction {
+    Down,
+    Drag,
+    Up,
 }
 
 impl Terminalle {
@@ -161,6 +183,7 @@ impl Terminalle {
             gui: Gui::new(&settings)?,
             settings,
             focus,
+            terminal_bounds: Bounds::default(),
             was_active: false,
         };
 
@@ -236,6 +259,79 @@ impl Terminalle {
             cx.hide();
         }
         self.was_active = active;
+    }
+
+    /// Forward a mouse event to the terminal selection gesture.
+    fn mouse_event(
+        &mut self,
+        action: MouseAction,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = self.terminal_bounds;
+        let metrics = self.gui.metrics(window);
+        let result = match action {
+            MouseAction::Down => self.pty.selection_mouse_down(
+                position,
+                bounds,
+                metrics.cell_width,
+                metrics.cell_height,
+            ),
+            MouseAction::Drag => self.pty.selection_mouse_drag(
+                position,
+                bounds,
+                metrics.cell_width,
+                metrics.cell_height,
+            ),
+            MouseAction::Up => self.pty.selection_mouse_up(
+                position,
+                bounds,
+                metrics.cell_width,
+                metrics.cell_height,
+            ),
+        };
+        if let Err(error) = result {
+            eprintln!("Error updating terminal selection: {error:#}");
+        }
+
+        // Copy-on-select: publish the finished selection to the primary clipboard.
+        #[cfg(not(target_os = "macos"))]
+        if matches!(action, MouseAction::Up)
+            && let Ok(Some(text)) = self.pty.selection_text()
+            && !text.is_empty()
+        {
+            cx.write_to_primary(ClipboardItem::new_string(text));
+        }
+
+        cx.notify();
+        cx.stop_propagation();
+    }
+}
+
+/// Whether the keystroke is the desktop clipboard shortcut for `key`
+/// (e.g. <Meta>c on macOS or <Control><Shift>c elsewhere for "c").
+fn is_clipboard_shortcut(keystroke: &Keystroke, key: &str) -> bool {
+    if !keystroke.key.eq_ignore_ascii_case(key) {
+        return false;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        keystroke.modifiers.platform
+            && !keystroke.modifiers.control
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.shift
+            && !keystroke.modifiers.function
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        keystroke.modifiers.control
+            && keystroke.modifiers.shift
+            && !keystroke.modifiers.alt
+            && !keystroke.modifiers.platform
+            && !keystroke.modifiers.function
     }
 }
 
@@ -323,11 +419,45 @@ impl Render for Terminalle {
             .track_focus(&self.focus)
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _event, window, _cx| {
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.focus.focus(window);
+                    this.mouse_event(MouseAction::Down, event.position, window, cx);
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if event.dragging() {
+                    this.mouse_event(MouseAction::Drag, event.position, window, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.mouse_event(MouseAction::Up, event.position, window, cx);
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                if is_clipboard_shortcut(&event.keystroke, "c") {
+                    match this.pty.selection_text() {
+                        Ok(Some(text)) if !text.is_empty() => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            cx.stop_propagation();
+                            return;
+                        }
+                        // With nothing to copy, fall through
+                        // so the application sees the keystroke.
+                        Ok(_) => {}
+                        Err(error) => eprintln!("Error copying terminal selection: {error:#}"),
+                    }
+                } else if is_clipboard_shortcut(&event.keystroke, "v") {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                        && !text.is_empty()
+                        && let Err(error) = this.pty.paste(&text)
+                    {
+                        eprintln!("Error pasting from clipboard: {error:#}");
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.settings.tmux && tmux::run_shortcut(&event.keystroke) {
                     cx.stop_propagation();
                     return;
@@ -343,6 +473,7 @@ impl Render for Terminalle {
                     |_bounds, _window, _cx| {},
                     move |bounds, _state, window, cx| {
                         let _ = view.update(cx, |this, cx| {
+                            this.terminal_bounds = bounds;
                             let metrics = this.gui.metrics(window);
                             if let Err(error) = this.pty.resize_to_bounds(
                                 bounds,
