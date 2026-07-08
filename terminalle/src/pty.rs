@@ -161,6 +161,36 @@ impl Pty {
         );
 
         let (master, child) = spawn_shell(settings)?;
+
+        // Answer terminal queries (colors, cursor position, modes, device
+        // attributes) by writing the responses back to the shell.
+        // Without these, programs that probe the terminal get nothing:
+        // codex falls back to colorless diffs and tmux misbehaves.
+        libghostty_check!(
+            libghostty::ghostty_terminal_set(
+                terminal,
+                libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_USERDATA,
+                master.as_raw_fd() as usize as *const c_void,
+            ),
+            "ghostty_terminal_set(USERDATA)"
+        );
+        libghostty_check!(
+            libghostty::ghostty_terminal_set(
+                terminal,
+                libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_WRITE_PTY,
+                write_pty as *const c_void,
+            ),
+            "ghostty_terminal_set(WRITE_PTY)"
+        );
+        libghostty_check!(
+            libghostty::ghostty_terminal_set(
+                terminal,
+                libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES,
+                device_attributes as *const c_void,
+            ),
+            "ghostty_terminal_set(DEVICE_ATTRIBUTES)"
+        );
+
         let (output_tx, output_rx) = unbounded();
         let reader = master.try_clone().context("Error duplicating PTY fd")?;
         thread::spawn(move || read_pty_loop(reader, output_tx));
@@ -853,6 +883,50 @@ fn read_pty_loop(mut master: File, output: UnboundedSender<Vec<u8>>) {
             Err(_) => return,
         }
     }
+}
+
+/// Write terminal query responses back to the shell through the PTY.
+/// The userdata is the PTY master file descriptor.
+unsafe extern "C" fn write_pty(
+    _terminal: libghostty::GhosttyTerminal,
+    userdata: *mut c_void,
+    data: *const u8,
+    len: usize,
+) {
+    if len == 0 {
+        return;
+    }
+    let fd = userdata as usize as i32;
+    let mut remaining = unsafe { slice::from_raw_parts(data, len) };
+    while !remaining.is_empty() {
+        let written = unsafe { libc::write(fd, remaining.as_ptr().cast(), remaining.len()) };
+        if written < 0 && Error::last_os_error().kind() == ErrorKind::Interrupted {
+            continue;
+        }
+        if written <= 0 {
+            return;
+        }
+        remaining = &remaining[written as usize..];
+    }
+}
+
+/// Identify as a VT220-class color terminal for device attributes queries,
+/// matching Ghostty's default response.
+unsafe extern "C" fn device_attributes(
+    _terminal: libghostty::GhosttyTerminal,
+    _userdata: *mut c_void,
+    out_attrs: *mut libghostty::GhosttyDeviceAttributes,
+) -> bool {
+    let Some(attrs) = (unsafe { out_attrs.as_mut() }) else {
+        return false;
+    };
+    *attrs = unsafe { std::mem::zeroed() };
+    attrs.primary.conformance_level = 62;
+    attrs.primary.features[0] = 22;
+    attrs.primary.num_features = 1;
+    attrs.secondary.device_type = 1;
+    attrs.secondary.firmware_version = 10;
+    true
 }
 
 /// Ring the system bell.
