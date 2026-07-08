@@ -68,17 +68,29 @@ impl Pty {
             *slot = ghostty_rgb(*color);
         }
         libghostty_check!(
-            libghostty::ghostty_terminal_set(terminal, libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette.as_ptr().cast::<c_void>()),
+            libghostty::ghostty_terminal_set(
+                terminal,
+                libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_PALETTE,
+                palette.as_ptr().cast::<c_void>()
+            ),
             "ghostty_terminal_set(COLOR_PALETTE)"
         );
         let background = ghostty_rgb(settings.colors[0]);
         libghostty_check!(
-            libghostty::ghostty_terminal_set(terminal, libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, (&background as *const libghostty::GhosttyColorRgb).cast()),
+            libghostty::ghostty_terminal_set(
+                terminal,
+                libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND,
+                (&background as *const libghostty::GhosttyColorRgb).cast()
+            ),
             "ghostty_terminal_set(COLOR_BACKGROUND)"
         );
         let foreground = ghostty_rgb(settings.colors[7]);
         libghostty_check!(
-            libghostty::ghostty_terminal_set(terminal, libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, (&foreground as *const libghostty::GhosttyColorRgb).cast()),
+            libghostty::ghostty_terminal_set(
+                terminal,
+                libghostty::GhosttyTerminalOption_GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND,
+                (&foreground as *const libghostty::GhosttyColorRgb).cast()
+            ),
             "ghostty_terminal_set(COLOR_FOREGROUND)"
         );
 
@@ -437,7 +449,13 @@ unsafe extern "C" fn bell(_terminal: libghostty::GhosttyTerminal, _userdata: *mu
         });
         if !context.is_null() {
             unsafe {
-                ca_context_play(context, 0, c"event.id".as_ptr(), c"bell".as_ptr(), null::<c_char>());
+                ca_context_play(
+                    context,
+                    0,
+                    c"event.id".as_ptr(),
+                    c"bell".as_ptr(),
+                    null::<c_char>(),
+                );
             }
         }
     }

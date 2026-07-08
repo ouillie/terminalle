@@ -203,7 +203,8 @@ mod platform {
                     );
                     continue;
                 }
-                fs::remove_file(dest).with_context(|| format!("Error deleting {}", dest.display()))?;
+                fs::remove_file(dest)
+                    .with_context(|| format!("Error deleting {}", dest.display()))?;
                 eprintln!("Deleted: {}", dest.display());
             }
         }

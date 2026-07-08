@@ -50,7 +50,10 @@ fn compile_actions(toggle: Vec<String>, quit: Vec<String>) -> Result<Vec<(String
     let actions: Vec<(String, String)> = toggle
         .into_iter()
         .map(|binding| (binding, String::from("Toggle")))
-        .chain(quit.into_iter().map(|binding| (binding, String::from("Quit"))))
+        .chain(
+            quit.into_iter()
+                .map(|binding| (binding, String::from("Quit"))),
+        )
         .collect();
     let mut seen = HashSet::new();
     if !actions.iter().all(|(binding, _)| seen.insert(binding)) {
@@ -175,12 +178,23 @@ fn gsettings_set(schema: &str, key: &str, value: &str) -> Result<()> {
 fn gsettings_list(key: &str) -> Result<Vec<String>> {
     // Parse a GVariant `as` literal, e.g. `['/a/', '/b/']`, by single quotes.
     let value = gsettings(&["get", GNOME_MEDIA_KEYS, key])?;
-    Ok(value.split('\'').skip(1).step_by(2).map(String::from).collect())
+    Ok(value
+        .split('\'')
+        .skip(1)
+        .step_by(2)
+        .map(String::from)
+        .collect())
 }
 
 fn gsettings_set_list(key: &str, paths: &[String]) -> Result<()> {
     let quoted: Vec<String> = paths.iter().map(|path| format!("'{path}'")).collect();
-    gsettings(&["set", GNOME_MEDIA_KEYS, key, &format!("[{}]", quoted.join(", "))]).map(drop)
+    gsettings(&[
+        "set",
+        GNOME_MEDIA_KEYS,
+        key,
+        &format!("[{}]", quoted.join(", ")),
+    ])
+    .map(drop)
 }
 
 fn gsettings(args: &[&str]) -> Result<String> {
@@ -243,9 +257,11 @@ mod macos {
 
     /// `~/Library/Preferences/<service>.hotkeys.plist`.
     fn path() -> Result<PathBuf> {
-        Ok(PathBuf::from(super::var("HOME").context("HOME is not set")?)
-            .join("Library/Preferences")
-            .join(format!("{INTERFACE_NAME}.hotkeys.plist")))
+        Ok(
+            PathBuf::from(super::var("HOME").context("HOME is not set")?)
+                .join("Library/Preferences")
+                .join(format!("{INTERFACE_NAME}.hotkeys.plist")),
+        )
     }
 
     /// Persist `(binding, action)` pairs, merging without introducing duplicates.
@@ -319,11 +335,17 @@ mod macos {
     }
 
     fn escape(value: &str) -> String {
-        value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
     }
 
     fn unescape(value: &str) -> String {
-        value.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+        value
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
     }
 
     /// Register a global hotkey for every saved binding, dispatching into
@@ -334,16 +356,22 @@ mod macos {
             return;
         }
         let target = unsafe { GetApplicationEventTarget() };
-        let event = EventTypeSpec { class: fourcc(b"keyb"), kind: 5 };
+        let event = EventTypeSpec {
+            class: fourcc(b"keyb"),
+            kind: 5,
+        };
         let mut handler = null_mut();
-        if unsafe { InstallEventHandler(target, on_hotkey, 1, &event, null_mut(), &mut handler) } != 0
+        if unsafe { InstallEventHandler(target, on_hotkey, 1, &event, null_mut(), &mut handler) }
+            != 0
         {
             eprintln!("Could not install macOS hotkey handler");
             return;
         }
         let mut actions = HashMap::new();
         for (action, bindings) in &hotkeys {
-            let Some(command) = command_for(action) else { continue };
+            let Some(command) = command_for(action) else {
+                continue;
+            };
             for binding in bindings {
                 let (code, modifiers) = match parse_binding(binding) {
                     Ok(parsed) => parsed,
@@ -353,10 +381,14 @@ mod macos {
                     }
                 };
                 let id = actions.len() as u32 + 1;
-                let hotkey_id = EventHotKeyID { signature: fourcc(b"trml"), id };
+                let hotkey_id = EventHotKeyID {
+                    signature: fourcc(b"trml"),
+                    id,
+                };
                 let mut hotkey = null_mut();
-                if unsafe { RegisterEventHotKey(code, modifiers, hotkey_id, target, 0, &mut hotkey) }
-                    != 0
+                if unsafe {
+                    RegisterEventHotKey(code, modifiers, hotkey_id, target, 0, &mut hotkey)
+                } != 0
                 {
                     eprintln!("Could not register macOS hotkey {binding:?}");
                     continue;
@@ -377,8 +409,15 @@ mod macos {
     static DISPATCH: OnceLock<Dispatch> = OnceLock::new();
 
     /// Carbon event callback: forward the fired hotkey's command, if known.
-    unsafe extern "C" fn on_hotkey(_handler: *mut c_void, event: EventRef, _data: *mut c_void) -> i32 {
-        let mut id = EventHotKeyID { signature: 0, id: 0 };
+    unsafe extern "C" fn on_hotkey(
+        _handler: *mut c_void,
+        event: EventRef,
+        _data: *mut c_void,
+    ) -> i32 {
+        let mut id = EventHotKeyID {
+            signature: 0,
+            id: 0,
+        };
         let ok = 0
             == unsafe {
                 GetEventParameter(

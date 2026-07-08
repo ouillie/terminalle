@@ -39,12 +39,12 @@ use gpui::{
     transparent_black,
 };
 
-use dbus::{serve, Command};
+use auto::{auto, no_auto};
+use dbus::{Command, serve};
 use gui::Gui;
+use key::{key, no_key};
 use pty::Pty;
 use settings::Settings;
-use auto::{auto, no_auto};
-use key::{key, no_key};
 
 /// Title for the application window.
 const TITLE: &str = "Terminalle";
@@ -148,7 +148,11 @@ pub(crate) struct Terminalle {
 }
 
 impl Terminalle {
-    fn new(settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<Self> {
+    fn new(
+        settings: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<Self> {
         let focus = cx.focus_handle();
         window.set_window_title(TITLE);
         let (pty, output) = Pty::new(&settings)?;
@@ -163,7 +167,8 @@ impl Terminalle {
         terminalle.focus.focus(window);
         Self::spawn_output_pump(output, cx);
         if terminalle.settings.autohide {
-            cx.observe_window_activation(window, Self::autohide).detach();
+            cx.observe_window_activation(window, Self::autohide)
+                .detach();
         }
 
         Ok(terminalle)
