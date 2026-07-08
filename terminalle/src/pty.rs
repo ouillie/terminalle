@@ -354,6 +354,117 @@ impl Pty {
         }
     }
 
+    /// Whether the running application has enabled mouse tracking,
+    /// in which case mouse events are forwarded to it instead of selecting text.
+    pub(crate) fn mouse_tracking(&self) -> bool {
+        let mut tracking = false;
+        let result = unsafe {
+            libghostty::ghostty_terminal_get(
+                self.terminal,
+                libghostty::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING,
+                (&mut tracking as *mut bool).cast(),
+            )
+        };
+        result == libghostty::GhosttyResult_GHOSTTY_SUCCESS && tracking
+    }
+
+    /// Cancel any selection gesture in progress and clear the selection,
+    /// e.g. because the application has taken over mouse handling.
+    pub(crate) fn cancel_selection(&mut self) -> Result<()> {
+        self.pending_press = None;
+        unsafe {
+            libghostty::ghostty_selection_gesture_reset(self.selection_gesture, self.terminal);
+        }
+        self.clear_selection()
+    }
+
+    /// Encode a mouse event and forward it to the application.
+    /// The encoder produces no output for events the application's
+    /// tracking mode does not care about.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn mouse_report(
+        &mut self,
+        action: libghostty::GhosttyMouseAction,
+        button: Option<libghostty::GhosttyMouseButton>,
+        pressed: bool,
+        position: Point<Pixels>,
+        modifiers: Modifiers,
+        bounds: Bounds<Pixels>,
+        cell_width: Pixels,
+        cell_height: Pixels,
+    ) -> Result<()> {
+        let origin = grid_origin(bounds, cell_width, cell_height, self.columns, self.rows);
+        let mut size = libghostty_sized!(libghostty::GhosttyMouseEncoderSize);
+        size.screen_width = f32::from(bounds.size.width).round().max(1.0) as u32;
+        size.screen_height = f32::from(bounds.size.height).round().max(1.0) as u32;
+        size.cell_width = f32::from(cell_width).ceil().max(1.0) as u32;
+        size.cell_height = f32::from(cell_height).ceil().max(1.0) as u32;
+        // The grid is centered, so the padding is symmetric.
+        size.padding_left = f32::from(origin.x - bounds.origin.x).round().max(0.0) as u32;
+        size.padding_right = size.padding_left;
+        size.padding_top = f32::from(origin.y - bounds.origin.y).round().max(0.0) as u32;
+        size.padding_bottom = size.padding_top;
+
+        let track_last_cell = true;
+        unsafe {
+            // Honor the tracking mode and format the application requested.
+            libghostty::ghostty_mouse_encoder_setopt_from_terminal(
+                self.mouse_encoder,
+                self.terminal,
+            );
+            libghostty::ghostty_mouse_encoder_setopt(
+                self.mouse_encoder,
+                libghostty::GhosttyMouseEncoderOption_GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
+                (&size as *const libghostty::GhosttyMouseEncoderSize).cast(),
+            );
+            libghostty::ghostty_mouse_encoder_setopt(
+                self.mouse_encoder,
+                libghostty::GhosttyMouseEncoderOption_GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+                (&pressed as *const bool).cast(),
+            );
+            // Suppress redundant motion events within the same cell.
+            libghostty::ghostty_mouse_encoder_setopt(
+                self.mouse_encoder,
+                libghostty::GhosttyMouseEncoderOption_GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+                (&track_last_cell as *const bool).cast(),
+            );
+
+            libghostty::ghostty_mouse_event_set_action(self.mouse_event, action);
+            match button {
+                Some(button) => {
+                    libghostty::ghostty_mouse_event_set_button(self.mouse_event, button)
+                }
+                None => libghostty::ghostty_mouse_event_clear_button(self.mouse_event),
+            }
+            libghostty::ghostty_mouse_event_set_mods(self.mouse_event, ghostty_mods(modifiers));
+            libghostty::ghostty_mouse_event_set_position(
+                self.mouse_event,
+                libghostty::GhosttyMousePosition {
+                    x: f32::from(position.x - bounds.origin.x),
+                    y: f32::from(position.y - bounds.origin.y),
+                },
+            );
+        }
+
+        let mut buffer = [0 as c_char; 128];
+        let mut written = 0;
+        libghostty_check!(
+            libghostty::ghostty_mouse_encoder_encode(
+                self.mouse_encoder,
+                self.mouse_event,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut written,
+            ),
+            "ghostty_mouse_encoder_encode"
+        );
+        if written > 0 {
+            let bytes = unsafe { slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), written) };
+            self.write(bytes)?;
+        }
+        Ok(())
+    }
+
     /// Feed one event to the selection gesture
     /// and return the selection it produced, if any.
     fn gesture_event(

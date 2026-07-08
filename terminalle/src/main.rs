@@ -45,9 +45,9 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
     App, AppContext, Application, Bounds, ClipboardItem, Context, FocusHandle, InteractiveElement,
-    IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle, WindowKind,
+    IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, Styled,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowHandle, WindowKind,
     WindowOptions, canvas, div, transparent_black,
 };
 
@@ -157,6 +157,8 @@ pub(crate) struct Terminalle {
     /// Bounds of the terminal canvas as of the latest paint,
     /// used to map mouse positions to cells.
     terminal_bounds: Bounds<Pixels>,
+    /// Fractional scroll wheel movement not yet forwarded as whole lines.
+    scroll_pending: f32,
     /// Whether the window was active the last time its activation changed,
     /// used to hide the window when it loses focus.
     was_active: bool,
@@ -184,6 +186,7 @@ impl Terminalle {
             settings,
             focus,
             terminal_bounds: Bounds::default(),
+            scroll_pending: 0.0,
             was_active: false,
         };
 
@@ -261,16 +264,58 @@ impl Terminalle {
         self.was_active = active;
     }
 
-    /// Forward a mouse event to the terminal selection gesture.
+    /// Forward a mouse event to the application if it tracks the mouse
+    /// (unless shift is held), or to the terminal selection gesture otherwise.
     fn mouse_event(
         &mut self,
         action: MouseAction,
         position: Point<Pixels>,
+        modifiers: Modifiers,
+        button: Option<MouseButton>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let bounds = self.terminal_bounds;
         let metrics = self.gui.metrics(window);
+
+        if self.pty.mouse_tracking() && !modifiers.shift {
+            // The application handles the mouse; drop any local selection.
+            if matches!(action, MouseAction::Down)
+                && let Err(error) = self.pty.cancel_selection()
+            {
+                eprintln!("Error clearing terminal selection: {error:#}");
+            }
+            let (action, pressed) = match action {
+                MouseAction::Down => (
+                    libghostty::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS,
+                    true,
+                ),
+                MouseAction::Drag => (
+                    libghostty::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_MOTION,
+                    button.is_some(),
+                ),
+                MouseAction::Up => (
+                    libghostty::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_RELEASE,
+                    false,
+                ),
+            };
+            if let Err(error) = self.pty.mouse_report(
+                action,
+                ghostty_mouse_button(button),
+                pressed,
+                position,
+                modifiers,
+                bounds,
+                metrics.cell_width,
+                metrics.cell_height,
+            ) {
+                eprintln!("Error forwarding mouse event: {error:#}");
+            }
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
+
         let result = match action {
             MouseAction::Down => self.pty.selection_mouse_down(
                 position,
@@ -306,6 +351,61 @@ impl Terminalle {
 
         cx.notify();
         cx.stop_propagation();
+    }
+
+    /// Forward scroll wheel events to applications that track the mouse.
+    /// With tmux providing scrollback, there is nothing to scroll locally.
+    fn scroll_wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut App) {
+        if !self.pty.mouse_tracking() || event.modifiers.shift {
+            return;
+        }
+
+        let metrics = self.gui.metrics(window);
+        let lines = match event.delta {
+            ScrollDelta::Lines(delta) => delta.y,
+            ScrollDelta::Pixels(delta) => f32::from(delta.y) / f32::from(metrics.cell_height),
+        };
+        // Accumulate fractional trackpad deltas into whole-line steps.
+        self.scroll_pending += lines;
+        let steps = self.scroll_pending.trunc();
+        self.scroll_pending -= steps;
+
+        let button = if steps > 0.0 {
+            libghostty::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FOUR
+        } else {
+            libghostty::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_FIVE
+        };
+        for _ in 0..steps.abs() as u32 {
+            for action in [
+                libghostty::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_PRESS,
+                libghostty::GhosttyMouseAction_GHOSTTY_MOUSE_ACTION_RELEASE,
+            ] {
+                if let Err(error) = self.pty.mouse_report(
+                    action,
+                    Some(button),
+                    false,
+                    event.position,
+                    event.modifiers,
+                    self.terminal_bounds,
+                    metrics.cell_width,
+                    metrics.cell_height,
+                ) {
+                    eprintln!("Error forwarding scroll event: {error:#}");
+                    return;
+                }
+            }
+        }
+        cx.stop_propagation();
+    }
+}
+
+/// Map a gpui mouse button to its Ghostty equivalent.
+fn ghostty_mouse_button(button: Option<MouseButton>) -> Option<libghostty::GhosttyMouseButton> {
+    match button? {
+        MouseButton::Left => Some(libghostty::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_LEFT),
+        MouseButton::Right => Some(libghostty::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_RIGHT),
+        MouseButton::Middle => Some(libghostty::GhosttyMouseButton_GHOSTTY_MOUSE_BUTTON_MIDDLE),
+        _ => None,
     }
 }
 
@@ -421,20 +521,46 @@ impl Render for Terminalle {
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     this.focus.focus(window);
-                    this.mouse_event(MouseAction::Down, event.position, window, cx);
+                    this.mouse_event(
+                        MouseAction::Down,
+                        event.position,
+                        event.modifiers,
+                        Some(MouseButton::Left),
+                        window,
+                        cx,
+                    );
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if event.dragging() {
-                    this.mouse_event(MouseAction::Drag, event.position, window, cx);
+                // Pure (non-drag) motion only matters to applications
+                // with any-event mouse tracking.
+                if event.dragging() || this.pty.mouse_tracking() {
+                    this.mouse_event(
+                        MouseAction::Drag,
+                        event.position,
+                        event.modifiers,
+                        event.pressed_button,
+                        window,
+                        cx,
+                    );
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    this.mouse_event(MouseAction::Up, event.position, window, cx);
+                    this.mouse_event(
+                        MouseAction::Up,
+                        event.position,
+                        event.modifiers,
+                        Some(MouseButton::Left),
+                        window,
+                        cx,
+                    );
                 }),
             )
+            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                this.scroll_wheel(event, window, cx);
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if is_clipboard_shortcut(&event.keystroke, "c") {
                     match this.pty.selection_text() {
