@@ -148,9 +148,6 @@ impl Gui {
             "ghostty_render_state_colors_get"
         );
 
-        // One quad covers the whole window; cells only paint non-default backgrounds.
-        window.paint_quad(fill(bounds, rgba(colors.background, background_opacity)));
-
         let origin = grid_origin(
             bounds,
             metrics.cell_width,
@@ -158,6 +155,46 @@ impl Gui {
             pty.columns(),
             pty.rows(),
         );
+
+        // Every cell paints exactly one background so that all backgrounds,
+        // default or not, share the same opacity; the padding around the
+        // centered grid is filled separately here.
+        let grid_size = size(
+            metrics.cell_width * f32::from(pty.columns()),
+            metrics.cell_height * f32::from(pty.rows()),
+        );
+        let background = rgba(colors.background, background_opacity);
+        let top = origin.y - bounds.top();
+        let bottom = bounds.bottom() - origin.y - grid_size.height;
+        window.paint_quad(fill(
+            Bounds::new(bounds.origin, size(bounds.size.width, top)),
+            background,
+        ));
+        window.paint_quad(fill(
+            Bounds::new(
+                point(bounds.left(), origin.y + grid_size.height),
+                size(bounds.size.width, bottom),
+            ),
+            background,
+        ));
+        window.paint_quad(fill(
+            Bounds::new(
+                point(bounds.left(), origin.y),
+                size(origin.x - bounds.left(), grid_size.height),
+            ),
+            background,
+        ));
+        window.paint_quad(fill(
+            Bounds::new(
+                point(origin.x + grid_size.width, origin.y),
+                size(
+                    bounds.right() - origin.x - grid_size.width,
+                    grid_size.height,
+                ),
+            ),
+            background,
+        ));
+
         self.paint_rows(origin, &metrics, background_opacity, &colors, window, cx)?;
         self.paint_cursor(origin, &metrics, &colors, window)
     }
@@ -218,6 +255,10 @@ impl Gui {
         let row_origin = point(origin.x, origin.y + metrics.cell_height * f32::from(y));
         let mut background_run: Option<(u16, Rgba)> = None;
         let mut segment: Option<Segment> = None;
+        // Backgrounds paint as the cells stream in, but text is deferred to
+        // the end of the row so a background run spanning several segments
+        // cannot paint over segments that finished before it.
+        let mut segments: Vec<Segment> = Vec::new();
         let mut grapheme = vec![0; 64];
 
         let mut x: u16 = 0;
@@ -253,16 +294,17 @@ impl Gui {
                 background = Some(inverted);
             }
 
+            let background = background.unwrap_or(colors.background);
+
             // Faint text dims toward the background; text stays fully opaque.
             if style.faint {
-                foreground = blend(foreground, background.unwrap_or(colors.background));
+                foreground = blend(foreground, background);
             }
 
-            // Default backgrounds are covered by the full-bounds quad in paint().
-            let background = background.map(|color| rgba(color, background_opacity));
-            if background_run.map(|(_, color)| color) != background {
+            let background = rgba(background, background_opacity);
+            if background_run.map(|(_, color)| color) != Some(background) {
                 paint_background_run(background_run, x, row_origin, metrics, window);
-                background_run = background.map(|color| (x, color));
+                background_run = Some((x, background));
             }
 
             let text = if style.invisible {
@@ -286,7 +328,7 @@ impl Gui {
                 }
                 _ => {
                     if let Some(finished) = segment.take() {
-                        self.paint_segment(finished, row_origin, metrics, window, cx)?;
+                        segments.push(finished);
                     }
                     if !text.is_empty() {
                         segment = Some(Segment {
@@ -303,8 +345,9 @@ impl Gui {
         }
 
         paint_background_run(background_run, x, row_origin, metrics, window);
-        if let Some(finished) = segment.take() {
-            self.paint_segment(finished, row_origin, metrics, window, cx)?;
+        segments.extend(segment.take());
+        for segment in segments {
+            self.paint_segment(segment, row_origin, metrics, window, cx)?;
         }
 
         Ok(())
