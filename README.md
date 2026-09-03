@@ -29,9 +29,14 @@ brew services start dbus
 cargo bundle macos --install
 ```
 
+Note that, if you want to use `dbus-send` through tmux on MacOS,
+you'll have to work around tmux' default behavior
+of [running shells in the background namespace]
+
 </details>
 
 [freedesktop.org]: https://freedesktop.org
+[running shells in the background namespace]: https://github.com/tmux/tmux/issues/600
 
 ## Usage
 
