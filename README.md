@@ -130,7 +130,7 @@ The following shortcuts are enabled in tmux mode:
 | `<Prefix> ;` |  `Ctrl+;` | `last-pane`                                                        |
 | `<Prefix> =` |  `Ctrl+=` | `choose-buffer -Z`                                                 |
 | `<Prefix> [` |  `Ctrl+[` | `copy-mode`                                                        |
-| `<Prefix> ]` |  `Ctrl+]` | `paste-buffer`                                                     |
+| `<Prefix> ]` |  `Ctrl+]` | `paste-buffer -p`                                                  |
 | `<Prefix> {` |  `Ctrl+{` | `swap-pane -U`                                                     |
 | `<Prefix> }` |  `Ctrl+}` | `swap-pane -D`                                                     |
 

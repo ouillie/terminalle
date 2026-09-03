@@ -28,7 +28,7 @@ const COMMANDS: [(&str, &[&str]); 18] = [
     (";", &["last-pane"]),
     ("=", &["choose-buffer", "-Z"]),
     ("[", &["copy-mode"]),
-    ("]", &["paste-buffer"]),
+    ("]", &["paste-buffer", "-p"]),
     ("{", &["swap-pane", "-U"]),
     ("}", &["swap-pane", "-D"]),
 ];
