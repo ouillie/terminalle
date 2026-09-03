@@ -280,7 +280,7 @@ impl Pty {
             return Ok(());
         };
         self.pending_press = None;
-        self.press(position, bounds, &reference)
+        self.press(position, bounds, origin, cell_width, &reference)
     }
 
     pub(crate) fn selection_mouse_drag(
@@ -295,7 +295,7 @@ impl Pty {
             && let Some(reference) =
                 self.grid_ref_for_position(pressed, origin, cell_width, cell_height, true)?
         {
-            self.press(pressed, bounds, &reference)?;
+            self.press(pressed, bounds, origin, cell_width, &reference)?;
         }
 
         let Some(reference) =
@@ -304,7 +304,13 @@ impl Pty {
             return Ok(());
         };
         self.set_selection_event_ref(self.selection_drag_event, &reference)?;
-        self.set_selection_event_position(self.selection_drag_event, position, bounds)?;
+        self.set_selection_event_position(
+            self.selection_drag_event,
+            position,
+            bounds,
+            origin,
+            cell_width,
+        )?;
         self.set_selection_event_geometry(self.selection_drag_event, origin, bounds, cell_width)?;
 
         if let Some(selection) = self.gesture_event(self.selection_drag_event, "DRAG")? {
@@ -342,10 +348,18 @@ impl Pty {
         &mut self,
         position: Point<Pixels>,
         bounds: Bounds<Pixels>,
+        origin: Point<Pixels>,
+        cell_width: Pixels,
         reference: &libghostty::GhosttyGridRef,
     ) -> Result<()> {
         self.set_selection_event_ref(self.selection_press_event, reference)?;
-        self.set_selection_event_position(self.selection_press_event, position, bounds)?;
+        self.set_selection_event_position(
+            self.selection_press_event,
+            position,
+            bounds,
+            origin,
+            cell_width,
+        )?;
         self.set_selection_event_time(self.selection_press_event)?;
 
         match self.gesture_event(self.selection_press_event, "PRESS")? {
@@ -716,9 +730,18 @@ impl Pty {
         event: libghostty::GhosttySelectionGestureEvent,
         position: Point<Pixels>,
         bounds: Bounds<Pixels>,
+        origin: Point<Pixels>,
+        cell_width: Pixels,
     ) -> Result<()> {
+        // Ghostty performs its within-cell threshold calculation in the
+        // integer-pixel geometry supplied below. Scale GPUI's fractional cell
+        // coordinates into that same geometry so the reference and pointer
+        // position always describe the same cell.
+        let integer_cell_width = f32::from(cell_width).ceil().max(1.0);
+        let grid_x = f32::from(position.x - origin.x) / f32::from(cell_width);
+        let padding_left = f32::from(origin.x - bounds.origin.x).ceil().max(0.0);
         let position = libghostty::GhosttySurfacePosition {
-            x: f64::from(position.x - bounds.origin.x),
+            x: f64::from(padding_left + grid_x * integer_cell_width),
             y: f64::from(position.y - bounds.origin.y),
         };
         selection_event_set(
